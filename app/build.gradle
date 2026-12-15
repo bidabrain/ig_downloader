@@ -3,6 +3,9 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// GitHub (CI) builds carry an in-app updater; F-Droid builds (no CI keystore) do not.
+def selfUpdate = System.getenv("DEBUG_KEYSTORE_PATH") != null
+
 android {
     namespace 'com.mediasave'
     compileSdk 34
@@ -11,8 +14,22 @@ android {
         applicationId "com.mediasave"
         minSdk 24
         targetSdk 34
-        versionCode 34
-        versionName "1.33"
+        versionCode 35
+        versionName "1.34"
+        buildConfigField "boolean", "SELF_UPDATE", selfUpdate.toString()
+    }
+
+    buildFeatures {
+        buildConfig true
+    }
+
+    if (selfUpdate) {
+        sourceSets {
+            [getByName("debug"), getByName("release")].each {
+                it.manifest.srcFile "src/selfupdate/AndroidManifest.xml"
+                it.res.srcDirs += "src/selfupdate/res"
+            }
+        }
     }
 
     // CI sets DEBUG_KEYSTORE_PATH so every release is signed with the same key;

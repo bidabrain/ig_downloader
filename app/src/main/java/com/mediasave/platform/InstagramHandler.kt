@@ -260,8 +260,10 @@ class InstagramHandler : PlatformHandler {
     /**
      * Runs inside the post page and reports the post's v1 media item back via
      * AndroidBridge.postData("ig_item" | "ig_fail", "<shortcode>\n<json>").
-     * 1. GraphQL PolarisPostRootQuery POST with the page's LSD/DTSG/SiteData tokens.
-     * 2. /api/v1/media/<id>/info/ with the media id decoded from the shortcode.
+     * 1. GraphQL PolarisPostActionLoadPostQueryShortcodeQuery on /api/graphql, with the
+     *    page's LSD/DTSG/SiteData tokens and sjsNonce.
+     * 2. GraphQL PolarisPostRootQuery on /graphql/query (older query, kept as fallback).
+     * 3. /api/v1/media/<id>/info/ with the media id decoded from the shortcode.
      * Request shape follows SN-Koarashi/ig-helper getMediaList()/getMediaInfo().
      */
     private fun inPageFetchJs(shortcode: String) = """
@@ -330,7 +332,127 @@ class InstagramHandler : PlatformHandler {
             var bloks = findInScripts(/"WebBloksVersioningID",\[\],\{"versioningID":"([0-9a-z_-]+)"\}/i, true) || '';
             var csrf  = cookie('csrftoken');
 
-            function viaGraphql() {
+            // ── Haste bitmap params (__dyn/__csr/__hsdp/__hblp/__sjsp) ──────────────
+            // Port of ig-helper getHasteBitMapParams(): rebuilds the params Instagram's
+            // own client sends, from the ServerJS payloads embedded in the page.
+            var HASTE_ALPHABET = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_';
+            function encodeHasteBitMap(indexes) {
+                var bits = [];
+                indexes.forEach(function(i) { if (Number.isInteger(i) && i >= 0) bits[i] = 1; });
+                if (bits.length === 0) return '';
+                function gamma(n) { var b = n.toString(2); return '0'.repeat(b.length - 1) + b; }
+                var last = bits[0] || 0, run = 1, out = String(last);
+                for (var i = 1; i < bits.length; i++) {
+                    var v = bits[i] || 0;
+                    if (v === last) run++;
+                    else { out += gamma(run); last = v; run = 1; }
+                }
+                out += gamma(run);
+                var chunks = (out + '00000').match(/[01]{6}/g) || [];
+                return chunks.map(function(c) { return HASTE_ALPHABET[parseInt(c, 2)]; }).join('');
+            }
+            function parseHasteIndexes(value) {
+                if (typeof value !== 'string' || value[0] !== ':') return [];
+                return value.slice(1).split(',').map(function(x) { return parseInt(x, 10); })
+                    .filter(Number.isInteger);
+            }
+            function hasteParams() {
+                var dyn = new Set();
+                var haste = { __csr: new Set(), __hsdp: new Set(), __hblp: new Set(), __sjsp: new Set() };
+                function addIdx(name, i) { (haste[name] = haste[name] || new Set()).add(i); }
+                var resources = [];
+                var csrOn = true;
+                function isDefineList(v) {
+                    return Array.isArray(v) && v.every(function(e) { return Array.isArray(e) && typeof e[0] === 'string'; });
+                }
+                function walk(data) {
+                    var stack = [data];
+                    while (stack.length) {
+                        var node = stack.pop();
+                        if (Array.isArray(node)) {
+                            if (node[0] === 'AsyncData' && node[1] === 'resolve') continue;
+                            if (node[0] === 'BootloaderConfig' && node[2] && typeof node[2] === 'object' && 'csrOn' in node[2])
+                                csrOn = !!node[2].csrOn;
+                            for (var i = 0; i < node.length; i++) stack.push(node[i]);
+                            continue;
+                        }
+                        if (!node || typeof node !== 'object') continue;
+                        if (isDefineList(node.define)) node.define.forEach(function(e) {
+                            if (Number.isInteger(e[3]) && e[3] >= 0) dyn.add(e[3]);
+                        });
+                        if (typeof node.phd2_indexes === 'string')
+                            parseHasteIndexes(node.phd2_indexes).forEach(function(i) { addIdx('__sjsp', i); });
+                        if (node.indexUpgrades && typeof node.indexUpgrades === 'object')
+                            Object.keys(node.indexUpgrades).forEach(function(name) {
+                                parseHasteIndexes(node.indexUpgrades[name]).forEach(function(i) { addIdx(name, i); });
+                            });
+                        if (node.rsrcMap && typeof node.rsrcMap === 'object')
+                            Object.keys(node.rsrcMap).forEach(function(k) { resources.push(node.rsrcMap[k]); });
+                        for (var k in node) stack.push(node[k]);
+                    }
+                }
+                jsonScripts(true).forEach(function(s) {
+                    try { walk(JSON.parse(s.textContent)); } catch (e) {}
+                });
+                document.querySelectorAll('script[data-bootloader-hash], link[data-bootloader-hash]').forEach(function(el) {
+                    var c = el.getAttribute('data-c');
+                    resources.push({
+                        type: el.tagName === 'LINK' ? 'css' : 'js',
+                        p: el.getAttribute('data-p'),
+                        c: c === '1' ? 1 : (c === '2' ? 2 : 0)
+                    });
+                });
+                if (csrOn) resources.forEach(function(r) {
+                    if (!r || r.type === 'async' || r.type === 'csr' || r.p == null || !r.c) return;
+                    parseHasteIndexes(r.p).forEach(function(i) { if (i !== 0) addIdx('__csr', i); });
+                });
+                var result = {};
+                var d = encodeHasteBitMap(dyn);
+                if (d) result.__dyn = d;
+                Object.keys(haste).forEach(function(name) {
+                    var v = encodeHasteBitMap(haste[name]);
+                    if (v) result[name] = v;
+                });
+                return result;
+            }
+            var haste = {};
+            try { haste = hasteParams(); } catch (e) { console.log('[mediasave] haste params failed: ' + e); }
+
+            var nonce = '';
+            document.querySelectorAll('script[type="application/json"][id="envjson"]').forEach(function(s) {
+                if (nonce) return;
+                var m = (s.textContent || '').match(/"sjsNonce":"([0-9a-z_-]+)"/i);
+                if (m) nonce = m[1];
+            });
+
+            // ig-helper 5.4.8 (Dec 2026): PolarisPostRootQuery stopped returning videos,
+            // replaced by PolarisPostActionLoadPostQueryShortcodeQuery on /api/graphql.
+            var LOAD_POST_QUERY = {
+                url: '/api/graphql',
+                docId: '30469030499366397',
+                name: 'PolarisPostActionLoadPostQueryShortcodeQuery',
+                crn: 'comet.igweb.PolarisProfilePostsTabRoute',
+                rootField: null,
+                variables: {
+                    shortcode: SC,
+                    __relay_internal__pv__PolarisLinksInMediaEnabledrelayprovider: true
+                }
+            };
+            var POST_ROOT_QUERY = {
+                url: '/graphql/query',
+                docId: '39422285384081769',
+                name: 'PolarisPostRootQuery',
+                crn: 'comet.igweb.PolarisFeedRoute',
+                rootField: 'xdt_api__v1__media__shortcode__web_info',
+                variables: {
+                    shortcode: SC,
+                    __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: true,
+                    __relay_internal__pv__PolarisThreadsStyleCommentsEnabledrelayprovider: false,
+                    __relay_internal__pv__PolarisMultiCaptionCarouselEnabledrelayprovider: true
+                }
+            };
+
+            function viaGraphql(q) {
                 var sd = siteData();
                 var p = new URLSearchParams();
                 p.append('av', cookie('ds_user_id') || '0');
@@ -345,7 +467,8 @@ class InstagramHandler : PlatformHandler {
                 p.append('__s', rand6() + ':' + rand6() + ':' + rand6());
                 p.append('__hsi', String(sd.hsi || ''));
                 p.append('__comet_req', String(sd.comet_env || ''));
-                p.append('__crn', 'comet.igweb.PolarisFeedRoute');
+                Object.keys(haste).forEach(function(k) { p.append(k, haste[k]); });
+                p.append('__crn', q.crn);
                 if (dtsg) {
                     p.append('fb_dtsg', dtsg);
                     var sum = 0;
@@ -357,28 +480,28 @@ class InstagramHandler : PlatformHandler {
                 p.append('__spin_b', String(sd.__spin_b || ''));
                 p.append('__spin_t', String(sd.__spin_t || ''));
                 p.append('fb_api_caller_class', 'RelayModern');
-                p.append('fb_api_req_friendly_name', 'PolarisPostRootQuery');
+                p.append('fb_api_req_friendly_name', q.name);
                 p.append('server_timestamps', 'true');
-                p.append('variables', JSON.stringify({
-                    shortcode: SC,
-                    __relay_internal__pv__PolarisShortDramaEnabledrelayprovider: true,
-                    __relay_internal__pv__PolarisThreadsStyleCommentsEnabledrelayprovider: false,
-                    __relay_internal__pv__PolarisMultiCaptionCarouselEnabledrelayprovider: true
-                }));
-                p.append('doc_id', '39422285384081769');
-                return fetch('/graphql/query', {
+                p.append('variables', JSON.stringify(q.variables));
+                p.append('doc_id', q.docId);
+                var headers = {
+                    'Content-Type': 'application/x-www-form-urlencoded',
+                    'X-IG-App-ID': appId,
+                    'X-CSRFToken': csrf,
+                    'X-FB-Friendly-Name': q.name,
+                    'X-FB-LSD': lsd,
+                    'X-Bloks-Version-ID': bloks,
+                    'X-ASBD-ID': '359341',
+                    // ig-helper "high viewport header" (#199) — asks for full-size media.
+                    'Dpr': '3',
+                    'Viewport-Width': '3840'
+                };
+                if (q.rootField) headers['X-Root-Field-Name'] = q.rootField;
+                if (nonce) headers['X-FB-Entry-Nonce'] = nonce;
+                return fetch(q.url, {
                     method: 'POST',
                     credentials: 'include',
-                    headers: {
-                        'Content-Type': 'application/x-www-form-urlencoded',
-                        'X-IG-App-ID': appId,
-                        'X-CSRFToken': csrf,
-                        'X-FB-Friendly-Name': 'PolarisPostRootQuery',
-                        'X-FB-LSD': lsd,
-                        'X-Root-Field-Name': 'xdt_api__v1__media__shortcode__web_info',
-                        'X-Bloks-Version-ID': bloks,
-                        'X-ASBD-ID': '359341'
-                    },
+                    headers: headers,
                     body: p.toString()
                 }).then(function(r) { return r.json(); }).then(function(j) {
                     return j.data.xdt_api__v1__media__shortcode__web_info.items[0] || null;
@@ -412,7 +535,10 @@ class InstagramHandler : PlatformHandler {
                 }
             }
 
-            attempt(viaGraphql, 'graphql')
+            attempt(function() { return viaGraphql(LOAD_POST_QUERY); }, 'load post query')
+                .then(function(item) {
+                    return item || attempt(function() { return viaGraphql(POST_ROOT_QUERY); }, 'post root query');
+                })
                 .then(function(item) { return item || attempt(viaMediaInfo, 'media info'); })
                 .then(function(item) {
                     if (item) done('ig_item', JSON.stringify(item)); else done('ig_fail');

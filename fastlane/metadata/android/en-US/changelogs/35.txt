@@ -1,0 +1,1 @@
+Instagram: use the newer post query so videos are found again.
