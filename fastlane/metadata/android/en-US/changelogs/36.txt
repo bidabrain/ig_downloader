@@ -1,0 +1,1 @@
+Find the link in shared text, find Instagram photos without login, show when downloads finish, clearer offline errors, keep results when rotating or switching dark mode.

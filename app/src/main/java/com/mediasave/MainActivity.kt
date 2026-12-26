@@ -74,6 +74,8 @@ class MainActivity : AppCompatActivity() {
     private var activeDownloadSession = false
     private var justLoggedIn = false
     private var lastExtractedUrl: String? = null
+    // Set when the page itself failed to load (offline, DNS…); its error page must not be scanned.
+    private var pageLoadFailed = false
     private var currentHandler: PlatformHandler? = null
     // Incremented on every new search. Each HandlerContext binds the session id active when
     // it was created, so stale async work (background fetches, delayed JS re-injections) from
@@ -94,11 +96,24 @@ class MainActivity : AppCompatActivity() {
             "Accept-Language"  to "en-US,en;q=0.9",
             "Accept"           to "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
         )
+        // A link (scheme optional) made of ASCII URL characters only, so it ends at CJK text.
+        // No \w here: on Android it also matches CJK characters.
+        private val LINK_REGEX = Regex(
+            """https?://[A-Za-z0-9_\-.~:/?#\[\]@!$&'()*+,;=%]+""" +
+                """|[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)+(?:/[A-Za-z0-9_\-.~:/?#\[\]@!$&'()*+,;=%]*)?"""
+        )
         const val REQ_WRITE_STORAGE = 1001
         const val INFO_IDLE         = 0
         const val INFO_LOADING      = 1
         const val INFO_READY        = 2
         const val INFO_DOWNLOADING  = 3
+        private const val STATE_INPUT     = "input"
+        private const val STATE_SEARCHING = "searching"
+        private const val STATE_TYPES     = "types"
+        private const val STATE_URLS      = "urls"
+        private const val STATE_FILENAMES = "filenames"
+        private const val STATE_SOURCES   = "sources"
+        private const val STATE_SELECTED  = "selected"
     }
 
     // ── Download list item holder ─────────────────────────────────────────────
@@ -111,7 +126,9 @@ class MainActivity : AppCompatActivity() {
         private val spinner: ProgressBar,
         private val icon: ImageView
     ) {
-        val isSelected: Boolean get() = checkbox.isChecked
+        var isSelected: Boolean
+            get() = checkbox.isChecked
+            set(value) { checkbox.isChecked = value }
         fun setSelectable(enabled: Boolean) { checkbox.isEnabled = enabled }
         fun setStatus(status: ItemStatus) {
             when (status) {
@@ -234,7 +251,43 @@ class MainActivity : AppCompatActivity() {
             val fromHistory = (intent?.flags ?: 0) and
                 Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
             if (!fromHistory) intent?.let { handleIntent(it) }
+        } else {
+            restoreSearch(savedInstanceState)
         }
+    }
+
+    // Rotation is handled in place (configChanges in the manifest). A dark-mode switch still
+    // recreates the activity to apply the new colors, so carry the link and results over.
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        val items = downloadItemViews.map { it.item }
+        outState.putString(STATE_INPUT, urlInput.text.toString())
+        outState.putBoolean(STATE_SEARCHING, items.isEmpty() && currentInfoState == INFO_LOADING)
+        outState.putStringArray(STATE_TYPES,     items.map { it.type }.toTypedArray())
+        outState.putStringArray(STATE_URLS,      items.map { it.url }.toTypedArray())
+        outState.putStringArray(STATE_FILENAMES, items.map { it.filename }.toTypedArray())
+        outState.putStringArray(STATE_SOURCES,   items.map { it.source }.toTypedArray())
+        outState.putBooleanArray(STATE_SELECTED, downloadItemViews.map { it.isSelected }.toBooleanArray())
+    }
+
+    private fun restoreSearch(state: Bundle) {
+        val input = state.getString(STATE_INPUT).orEmpty()
+        urlInput.setText(input)
+        currentHandler = handlers.firstOrNull { it.matches(input) }
+
+        val types     = state.getStringArray(STATE_TYPES)     ?: return
+        val urls      = state.getStringArray(STATE_URLS)      ?: return
+        val filenames = state.getStringArray(STATE_FILENAMES) ?: return
+        val sources   = state.getStringArray(STATE_SOURCES)   ?: return
+        val selected  = state.getBooleanArray(STATE_SELECTED) ?: return
+        for (i in urls.indices) {
+            val item = MediaItem(types[i], urls[i], filenames[i], sources[i])
+            capturedMedia[item.url] = item
+            addMediaListItem(item)
+            downloadItemViews.last().isSelected = selected[i]
+        }
+        updateDownloadHeader()
+        if (state.getBoolean(STATE_SEARCHING) && input.isNotBlank()) loadUrl(input)
     }
 
     override fun onCreateOptionsMenu(menu: Menu): Boolean {
@@ -319,12 +372,14 @@ class MainActivity : AppCompatActivity() {
                 // Don't revert to the loading screen if media is already found and shown.
                 // Some handlers (e.g. Douyin) navigate the WebView to a display-only page
                 // after extraction (navigateForDisplay) — that must not wipe the results card.
+                pageLoadFailed = false
                 if (capturedMedia.isEmpty() && currentInfoState != INFO_DOWNLOADING)
                     setInfoState(INFO_LOADING)
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 CookieManager.getInstance().flush()
+                if (pageLoadFailed) return   // keep the error message from onReceivedError
 
                 when {
                     isSaveLoginPrompt(url) -> {
@@ -341,7 +396,7 @@ class MainActivity : AppCompatActivity() {
                     isLoginPage(url) -> {
                         justLoggedIn = true
                         statusText.text = getString(R.string.status_login_prompt)
-                        setInfoState(INFO_IDLE)
+                        showStatusText()
                     }
                     isAfterLogin(url) -> {
                         justLoggedIn = false
@@ -353,7 +408,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     else -> {
-                        if (pendingUrl == null) { setInfoState(INFO_IDLE); return }
+                        if (pendingUrl == null) { showStatusText(); return }
                         if (downloadTriggered && url == lastExtractedUrl) return
                         downloadTriggered = true
                         lastExtractedUrl  = url
@@ -370,14 +425,15 @@ class MainActivity : AppCompatActivity() {
             override fun onReceivedHttpError(view: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
                 if (request.isForMainFrame) {
                     statusText.text = getString(R.string.status_http_error, errorResponse.statusCode)
-                    setInfoState(INFO_IDLE)
+                    showStatusText()
                 }
             }
 
             override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
+                    pageLoadFailed = true
                     statusText.text = getString(R.string.status_error, error.description)
-                    setInfoState(INFO_IDLE)
+                    showStatusText()
                 }
             }
 
@@ -464,6 +520,11 @@ class MainActivity : AppCompatActivity() {
         downloadProgressSection.visibility = if (state == INFO_DOWNLOADING) View.VISIBLE else View.GONE
     }
 
+    /** Show the status text, unless there are results: late page events must not hide the list. */
+    private fun showStatusText() {
+        if (capturedMedia.isEmpty()) setInfoState(INFO_IDLE)
+    }
+
     private fun platformColorFor(source: String): Int = when (source) {
         "instagram" -> Color.parseColor("#E1306C")
         "rednote"   -> Color.parseColor("#FF2442")
@@ -498,8 +559,24 @@ class MainActivity : AppCompatActivity() {
         return (isIgHome || isXHome || isDyHome) && pendingUrl != null && pendingUrl != trimmed
     }
 
-    private fun loadUrl(url: String) {
-        var finalUrl = url
+    /**
+     * Pick the post link out of [text]. Share buttons (RedNote, Douyin…) send a whole
+     * sentence with the link inside, often with no space before the Chinese text after it.
+     */
+    private fun linkIn(text: String): String {
+        val candidates = LINK_REGEX.findAll(text)
+            .map { it.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '\'', '"') }
+            .toList()
+        val links = candidates.filter { it.startsWith("http://") || it.startsWith("https://") }
+        return links.firstOrNull { link -> handlers.any { it.matches(link) } }
+            ?: links.firstOrNull()
+            ?: candidates.firstOrNull { link -> handlers.any { it.matches(link) } }
+            ?: text.trim()
+    }
+
+    private fun loadUrl(text: String) {
+        autoLoadRunnable?.let { urlInput.removeCallbacks(it) }
+        var finalUrl = linkIn(text)
         if (!finalUrl.startsWith("http://") && !finalUrl.startsWith("https://"))
             finalUrl = "https://$finalUrl"
         if (finalUrl.startsWith("http://"))
@@ -743,12 +820,14 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 downloadBtn.isEnabled = true
                 downloadItemViews.forEach { it.setSelectable(true) }
-                statusText.text = if (succeeded == total)
+                downloadStatusLabel.text = if (succeeded == total)
                     getString(R.string.status_download_complete, total, folderName)
                 else
                     getString(R.string.status_download_partial, succeeded, total)
                 // Keep list visible on completion; return to idle only clears on next loadUrl
                 setInfoState(INFO_READY)
+                // ...and leave the result text below it until the next search or download.
+                downloadProgressSection.visibility = View.VISIBLE
             }
         }.start()
     }

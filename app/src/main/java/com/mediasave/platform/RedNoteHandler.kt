@@ -18,12 +18,21 @@ class RedNoteHandler : PlatformHandler {
 
     override fun matches(url: String) = isRedNoteUrl(url)
 
+    private var pagesLoaded = 0
+
     override fun onPageFinished(url: String, ctx: HandlerContext) {
         ctx.setStatus("Extracting RedNote media…")
         // __INITIAL_STATE__ may not be populated immediately; retry a few times.
         ctx.injectJs(mediaFinderJs)
         ctx.postDelayed(1500) { ctx.injectJs(mediaFinderJs) }
         ctx.postDelayed(3500) { ctx.injectJs(mediaFinderJs) }
+        // Give up only on the last page of a redirect chain. The text is only visible if
+        // nothing was found; otherwise the media list covers it.
+        val page = ++pagesLoaded
+        ctx.postDelayed(8000) {
+            if (page == pagesLoaded)
+                ctx.setStatus("No media found. Check the link, or tap Browser to view the page.")
+        }
     }
 
     override fun onInterceptRequest(url: String, ctx: HandlerContext) {

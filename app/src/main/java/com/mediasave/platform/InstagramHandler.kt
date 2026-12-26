@@ -100,9 +100,14 @@ class InstagramHandler : PlatformHandler {
                     ctx.setStatus("Found ${media.size} item(s) — press Download All to save")
                 } else {
                     ctx.setStatus("Scanning page data… tap Download when count appears")
-                    ctx.injectJs(postMediaFinderJs)
-                    ctx.postDelayed(2000) { ctx.injectJs(postMediaFinderJs) }
-                    ctx.postDelayed(4000) { ctx.injectJs(postMediaFinderJs) }
+                    val finderJs = postMediaFinderJs(shortcode)
+                    ctx.injectJs(finderJs)
+                    ctx.postDelayed(2000) { ctx.injectJs(finderJs) }
+                    ctx.postDelayed(4000) { ctx.injectJs(finderJs) }
+                    // Only visible if nothing was found; otherwise the media list covers it.
+                    ctx.postDelayed(6000) {
+                        ctx.setStatus("No media found. Private account or rate limit? Tap Login, log in, then reload.")
+                    }
                 }
             }
         }
@@ -581,8 +586,14 @@ class InstagramHandler : PlatformHandler {
         })();
     """.trimIndent()
 
-    private val postMediaFinderJs = """
+    /**
+     * Last resort: read the media out of the JSON embedded in the post page. Looks for the
+     * object whose code is the shortcode at any depth (logged-out pages keep it under
+     * xig_polaris_media.if_not_gated_logged_out), then falls back to well-known keys.
+     */
+    private fun postMediaFinderJs(shortcode: String) = """
         (function() {
+            var SC = '$shortcode';
             var found = [];
             function add(type, url) {
                 if (!url || typeof url !== 'string') return;
@@ -606,6 +617,31 @@ class InstagramHandler : PlatformHandler {
                     else scan(obj[k], depth+1);
                 });
             }
+            function findPost(data) {
+                var stack = [data];
+                while (stack.length) {
+                    var node = stack.pop();
+                    if (!node || typeof node !== 'object') continue;
+                    if (node.code === SC && (node.carousel_media || node.video_versions || node.image_versions2))
+                        return node;
+                    for (var k in node) stack.push(node[k]);
+                }
+                return null;
+            }
+            function addPost(post) {
+                var items = post.carousel_media && post.carousel_media.length ? post.carousel_media : [post];
+                items.forEach(function(m) {
+                    var v = m.video_versions && m.video_versions[0];
+                    var i = m.image_versions2 && m.image_versions2.candidates && m.image_versions2.candidates[0];
+                    if (v) add('video', v.url); else if (i) add('image', i.url);
+                });
+            }
+            document.querySelectorAll('script[type="application/json"]').forEach(function(s) {
+                var t = s.textContent || '';
+                if (found.length || t.indexOf(SC) < 0) return;
+                try { var post = findPost(JSON.parse(t)); if (post) addPost(post); } catch(e) {}
+            });
+            if (found.length) return;
             try {
                 if (window.__additionalDataLoaded)
                     Object.values(window.__additionalDataLoaded).forEach(function(v) { scan(v, 0); });

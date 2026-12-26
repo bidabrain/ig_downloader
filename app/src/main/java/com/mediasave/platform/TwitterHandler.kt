@@ -5,6 +5,7 @@ import com.mediasave.MediaItem
 import com.mediasave.PlatformHandler
 import com.mediasave.WEB_UA
 import org.json.JSONObject
+import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -50,8 +51,12 @@ class TwitterHandler : PlatformHandler {
 
     // ── API fetching ─────────────────────────────────────────────────────────
 
+    // True if a request of the current fetch never reached the server (offline, DNS, timeout).
+    @Volatile private var networkFailed = false
+
     private fun fetchMedia(tweetId: String, ctx: HandlerContext) {
         ctx.runBackground {
+            networkFailed = false
             val cookie = ctx.getCookie("https://x.com") ?: ""
             val ct0    = extractCt0(cookie)
 
@@ -68,6 +73,8 @@ class TwitterHandler : PlatformHandler {
                 if (media.isNotEmpty()) {
                     media.forEach { ctx.reportMedia(it.type, it.url) }
                     ctx.setStatus("Found ${media.size} item(s) — press Download All to save")
+                } else if (networkFailed) {
+                    ctx.setStatus("Network error — check your connection and try again")
                 } else {
                     ctx.setStatus("No media found. Private account? Tap Login, log in, then reload.")
                 }
@@ -90,7 +97,8 @@ class TwitterHandler : PlatformHandler {
             JSONObject(conn.inputStream.bufferedReader().readText())
                 .optString("guest_token").takeIf { it.isNotEmpty() }
         else null
-    } catch (_: Exception) { null }
+    } catch (_: IOException) { networkFailed = true; null }
+    catch (_: Exception) { null }
 
     private fun extractCt0(cookie: String): String =
         cookie.split(";").map { it.trim() }
@@ -130,7 +138,8 @@ class TwitterHandler : PlatformHandler {
             conn.setRequestProperty("Cookie",              cookie)
         }
         if (conn.responseCode == 200) conn.inputStream.bufferedReader().readText() else null
-    } catch (_: Exception) { null }
+    } catch (_: IOException) { networkFailed = true; null }
+    catch (_: Exception) { null }
 
     private fun parseResponse(json: String, tweetId: String): List<MediaItem> {
         return try {
