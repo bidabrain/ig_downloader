@@ -16,14 +16,14 @@ RepoType: git
 Repo: https://github.com/bidabrain/ig_downloader.git
 
 Builds:
-  - versionName: '1.34'
-    versionCode: 35
-    commit: 63e61bbef8848ed3510ed62e3ec13e14ae8b5552
+  - versionName: '1.35'
+    versionCode: 36
+    commit: 52f3bd844e57e46c2accfe36ead7f8f4f458da9c
     subdir: app
     gradle:
       - yes
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
-CurrentVersion: '1.34'
-CurrentVersionCode: 35
+CurrentVersion: '1.35'
+CurrentVersionCode: 36
