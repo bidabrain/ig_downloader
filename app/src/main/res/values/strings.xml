@@ -26,6 +26,13 @@
     <string name="status_no_selection">Select at least one item to download</string>
     <string name="thumbnail_description">Media thumbnail</string>
 
+    <!-- Douyin status -->
+    <string name="douyin_extracting">Extracting Douyin media…</string>
+    <string name="douyin_found_images">Found %1$d image(s) — tap Download to save</string>
+    <string name="douyin_found_video">Found a video — tap Download to save</string>
+    <string name="douyin_found_media">Found media — tap Download to save</string>
+    <string name="douyin_link_invalid">No media found. The link is invalid or has expired.</string>
+
     <!-- Toasts -->
     <string name="toast_enter_url">Enter a URL first</string>
     <string name="toast_back_exit">Press again to exit</string>

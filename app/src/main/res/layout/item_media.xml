@@ -12,9 +12,11 @@
         android:layout_width="4dp"
         android:layout_height="match_parent" />
 
-    <!-- Selection checkbox -->
+    <!-- Selection checkbox. All rows share this ID, so the system must not restore its state;
+         MainActivity.restoreSearch() does. -->
     <CheckBox
         android:id="@+id/itemCheckbox"
+        android:saveEnabled="false"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
         android:layout_marginStart="2dp"

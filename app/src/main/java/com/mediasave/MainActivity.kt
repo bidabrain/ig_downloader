@@ -480,6 +480,7 @@ class MainActivity : AppCompatActivity() {
                     if (currentInfoState == INFO_LOADING) setInfoState(INFO_IDLE)
                 }
             }
+            override fun setStatus(resId: Int, vararg args: Any) = setStatus(getString(resId, *args))
             override fun getCookie(domain: String): String?  = CookieManager.getInstance().getCookie(domain)
             override fun injectJs(js: String)                { if (mySession == sessionId) webView.evaluateJavascript(js, null) }
             override fun postDelayed(ms: Long, action: () -> Unit) { webView.postDelayed({ if (mySession == sessionId) action() }, ms) }
@@ -611,7 +612,7 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread {
                 if (mySession != sessionId) return@runOnUiThread
                 if (resolved) {
-                    // Media is already in the list; leave the WebView alone.
+                    // Media is in the list, or the link is dead; leave the WebView alone.
                     downloadTriggered = true
                     lastExtractedUrl  = finalUrl
                 } else {

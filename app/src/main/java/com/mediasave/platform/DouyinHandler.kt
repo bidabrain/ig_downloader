@@ -5,6 +5,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import com.mediasave.HandlerContext
 import com.mediasave.PlatformHandler
+import com.mediasave.R
 import com.mediasave.WEB_UA
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -98,8 +99,16 @@ class DouyinHandler : PlatformHandler {
     // If this fails, MainActivity falls back to the WebView flow below.
 
     override fun resolveDirect(url: String, ctx: HandlerContext): Boolean {
-        val id = awemeIdIn(url) ?: awemeIdIn(followRedirects(url)) ?: run {
-            Log.d("DouyinHandler", "resolveDirect: no aweme id for $url"); return false
+        val target = if (awemeIdIn(url) != null) url else followRedirects(url)
+        val id = awemeIdIn(target) ?: run {
+            Log.d("DouyinHandler", "resolveDirect: no aweme id for $url → $target")
+            // Unknown short links go to the home page. Loading it in the WebView would pick up
+            // unrelated recommended videos, so stop here.
+            if (isHomePage(target) && !isHomePage(url)) {
+                ctx.setStatus(R.string.douyin_link_invalid)
+                return true
+            }
+            return false
         }
         val item = fetchShareItem(id) ?: return false
         return reportShareItem(item, ctx)
@@ -114,6 +123,11 @@ class DouyinHandler : PlatformHandler {
             Regex("""[?&]modal_id=(\d+)"""),
             Regex("""[?&]vid=(\d+)"""),
         ).firstNotNullOfOrNull { it.find(url)?.groupValues?.get(1) }
+
+    private fun isHomePage(url: String): Boolean {
+        val u = URL(url)
+        return u.host in setOf("www.douyin.com", "m.douyin.com", "douyin.com") && u.path.trim('/').isEmpty()
+    }
 
     /** Follow short-link redirects by hand (cross-host) until an aweme ID shows up. */
     private fun followRedirects(url: String): String {
@@ -170,7 +184,7 @@ class DouyinHandler : PlatformHandler {
             }
             if (urls.isEmpty()) return false
             urls.forEach { ctx.reportMedia("image", it) }
-            ctx.setStatus("找到 ${urls.size} 张图片，点击下载全部保存")
+            ctx.setStatus(R.string.douyin_found_images, urls.size)
             return true
         }
 
@@ -187,7 +201,7 @@ class DouyinHandler : PlatformHandler {
         if (videoUrl.isEmpty()) return false
         Log.d("DouyinHandler", "resolveDirect video=${videoUrl.take(120)}")
         ctx.reportMedia("video", videoUrl)
-        ctx.setStatus("找到视频，点击下载全部保存")
+        ctx.setStatus(R.string.douyin_found_video)
         return true
     }
 
@@ -205,7 +219,7 @@ class DouyinHandler : PlatformHandler {
     }
 
     override fun onPageFinished(url: String, ctx: HandlerContext) {
-        ctx.setStatus("正在提取抖音视频…")
+        ctx.setStatus(R.string.douyin_extracting)
         Log.d("DouyinHandler", "onPageFinished url=$url")
 
         val videoId = videoIdFrom(url)
@@ -481,7 +495,7 @@ class DouyinHandler : PlatformHandler {
                             ctx.reportMedia("image", urlList.getString(urlList.length() - 1))
                     }
                     Log.d("DouyinHandler", "RENDER_DATA: reported ${images.length()} images")
-                    ctx.runOnUi { ctx.setStatus("找到 ${images.length()} 张图片，点击下载全部保存") }
+                    ctx.runOnUi { ctx.setStatus(R.string.douyin_found_images, images.length()) }
                     return
                 }
             }
@@ -504,7 +518,7 @@ class DouyinHandler : PlatformHandler {
                 if (bestUrl.isNotEmpty()) {
                     ctx.reportMedia("video", bestUrl)
                     Log.d("DouyinHandler", "RENDER_DATA: reported video via bit_rate")
-                    ctx.runOnUi { ctx.setStatus("找到视频，点击下载全部保存") }
+                    ctx.runOnUi { ctx.setStatus(R.string.douyin_found_video) }
                     return
                 }
             }
@@ -513,7 +527,7 @@ class DouyinHandler : PlatformHandler {
             if (playUrl.isNotEmpty()) {
                 ctx.reportMedia("video", playUrl)
                 Log.d("DouyinHandler", "RENDER_DATA: reported video via play_addr")
-                ctx.runOnUi { ctx.setStatus("找到视频，点击下载全部保存") }
+                ctx.runOnUi { ctx.setStatus(R.string.douyin_found_video) }
                 return
             }
             Log.d("DouyinHandler", "RENDER_DATA: no playable URL found in detail")
@@ -564,7 +578,7 @@ class DouyinHandler : PlatformHandler {
             if (!hasVideo && !hasImages) return false
 
             parseDetail(item, ctx)
-            ctx.runOnUi { ctx.setStatus(if (hasImages) "找到 ${item.optJSONArray("images")!!.length()} 张图片，点击下载全部保存" else "找到视频，点击下载全部保存") }
+            ctx.runOnUi { if (hasImages) ctx.setStatus(R.string.douyin_found_images, item.optJSONArray("images")!!.length()) else ctx.setStatus(R.string.douyin_found_video) }
             true
         } catch (e: Exception) {
             Log.e("DouyinHandler", "tryItemInfoFetch exception", e)
@@ -578,7 +592,7 @@ class DouyinHandler : PlatformHandler {
             Log.d("DouyinHandler", "iteminfo items=${items.length()}")
             if (items.length() == 0) return
             parseDetail(items.getJSONObject(0), ctx)
-            ctx.runOnUi { ctx.setStatus("找到媒体，点击下载全部保存") }
+            ctx.runOnUi { ctx.setStatus(R.string.douyin_found_media) }
         } catch (e: Exception) {
             Log.e("DouyinHandler", "parseItemInfoResponse exception", e)
         }
@@ -604,7 +618,7 @@ class DouyinHandler : PlatformHandler {
                 if (urlList.length() > 0)
                     ctx.reportMedia("image", urlList.getString(urlList.length() - 1))
             }
-            ctx.runOnUi { ctx.setStatus("找到 ${images.length()} 张图片，点击下载全部保存") }
+            ctx.runOnUi { ctx.setStatus(R.string.douyin_found_images, images.length()) }
             return
         }
         val video = detail.optJSONObject("video") ?: return
@@ -636,7 +650,7 @@ class DouyinHandler : PlatformHandler {
             Log.d("DouyinHandler", "aweme/detail status_code=$statusCode")
             if (statusCode != 0) return
             parseDetail(data.getJSONObject("aweme_detail"), ctx)
-            ctx.runOnUi { ctx.setStatus("找到视频，点击下载全部保存") }
+            ctx.runOnUi { ctx.setStatus(R.string.douyin_found_video) }
         } catch (e: Exception) {
             Log.e("DouyinHandler", "parseAndReport exception", e)
         }

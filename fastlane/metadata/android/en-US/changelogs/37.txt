@@ -1,0 +1,1 @@
+Keep ticks when switching dark mode, show a message for invalid Douyin links instead of unrelated videos, Douyin status texts in English.

@@ -14,8 +14,8 @@ android {
         applicationId "com.mediasave"
         minSdk 24
         targetSdk 34
-        versionCode 36
-        versionName "1.35"
+        versionCode 37
+        versionName "1.36"
         buildConfigField "boolean", "SELF_UPDATE", selfUpdate.toString()
     }
 

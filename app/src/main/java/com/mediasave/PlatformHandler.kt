@@ -2,6 +2,7 @@ package com.mediasave
 
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import androidx.annotation.StringRes
 
 // Shared UA used by WebView and most platform HTTP calls
 const val WEB_UA = "Mozilla/5.0 (Linux; Android 13; Pixel 7) " +
@@ -17,6 +18,8 @@ interface HandlerContext {
     fun reportMedia(type: String, url: String)
     /** Update the status text shown to the user. Must be called on the UI thread or via runOnUi. */
     fun setStatus(msg: String)
+    /** Same as above with a string resource, so the text follows the phone's language. */
+    fun setStatus(@StringRes resId: Int, vararg args: Any)
     /** Read WebView cookies for the given domain URL (e.g. "https://www.instagram.com"). */
     fun getCookie(domain: String): String?
     /** Evaluate JavaScript in the WebView. Must be called on the UI thread. */
@@ -108,7 +111,8 @@ interface PlatformHandler {
     /**
      * Optional: resolve media with plain HTTP requests, without loading the WebView.
      * Called on a background thread right after a new URL is committed. Report media via
-     * [ctx] and return true on success; return false to fall back to the WebView flow.
+     * [ctx] and return true on success. Also return true after setting a status when the link
+     * is known to be dead. Return false to fall back to the WebView flow.
      */
     fun resolveDirect(url: String, ctx: HandlerContext): Boolean = false
 
